@@ -6,8 +6,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `manage_state.py update --append-evidence` adds one literal reference per flag while preserving earlier evidence. Other field updates can share the same write.
+
 ### Changed
 
+- State reads reject duplicate JSON keys and invalid Unicode. Updates reject repeated replacement of a field and mixing evidence replacement with append.
 - CI checks Python 3.10-3.13 using the existing pinned tools. Future tag-triggered releases use generated notes without prepending the historical v2 body.
 - The Python contract checker keeps module/class scopes, supports async definitions, rejects kind and explicit zero-parameter mismatches, and fails incomplete source inspection. Unsupported contracts exit 2 rather than claiming that zero contracts were verified.
 - The old external report is labelled historical and its local checkout path is redacted in the current tree. Retained test artifact management and cleanup-denial diagnostics are documented.

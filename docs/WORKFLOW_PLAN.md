@@ -567,3 +567,43 @@ at its recorded commit. No runtime or skill behavior changes, so new behavioral
 tests are unnecessary. Delivery uses the existing reviewed-branch and main CI
 process; exact commit identities and integration results are recorded in Git
 and GitHub Actions.
+
+## Retaining evidence across reviews
+
+Local verification completed on `codex/preserve-review-evidence` from
+`2b7043c`. A later list replacement could discard conflicting observations.
+Two replacements in one update kept only the last list. A duplicate JSON key
+could silently hide evidence even during an unrelated edit.
+
+The optional single-writer helper now appends literal references in one update.
+It rejects repeated `--set` fields, duplicate JSON keys and invalid Unicode before
+writing. The reviewer records the original result, judgment and stage
+recommendation together. The task keeps its own status and a reference
+to the review.
+
+The original 34 state tests passed. With the first 50 state tests, the old helper
+had 17 failures, including unsupported arguments and silent overwrites.
+An independent check exposed a repeated field masking an invalid status
+and a damaged record leaving a partial temporary file. Both have regression
+tests. All 50 state tests and 135 tests overall passed on Python 3.13.15
+at `8d7e84e`.
+Ruff, strict mypy, repository checks and bundle checks passed. Each CLI
+copy preserved two earlier references, six distinct synthetic review
+receipts and one repeated reference. All three copies rejected 15 invalid
+operations each without changing the record or leaving a temporary file.
+These local checks cover single-writer use. They do not verify the truth
+of referenced claims or concurrent updates.
+
+### Pull request review
+
+The review of `8d7e84e` reproduced two more invalid input paths. Refreshing
+`last_update` could hide an invalid timestamp value and allow a simultaneous
+append. An invalid completion summary could reach the writer through
+`complete` or `clear` and leave a partial recovery file. All three regression
+cases failed before the fix. The helper now validates before replacing the
+timestamp or passing the summary to the writer.
+
+The revised helper passed 53 state tests and 138 tests overall. The three
+distributed entry points also passed an independent check using invalid
+argument bytes. Rejections preserved the original records and left no
+partial files.

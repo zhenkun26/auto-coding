@@ -194,6 +194,122 @@ def ready_state(tmp_path: Path) -> Path:
     return path
 
 
+def test_append_evidence_retains_order_conflicts_and_literal_references(tmp_path: Path) -> None:
+    path = ready_state(tmp_path)
+    previous = read_json(path)["evidence"]
+    first = "[review];receipt.md#check=1&status=UNKNOWN"
+    second = "report/β#FAIL"
+    assert manage_state.main([
+        "update", str(path), "--append-evidence", first, "--set", "phase=verify",
+        "--append-evidence", second,
+    ]) == 0
+    assert manage_state.main(["update", str(path), "--append-evidence", first]) == 0
+    state = read_json(path)
+    assert state["evidence"] == [*previous, first, second, first]
+    assert state["phase"] == "verify"
+    assert state["status"] == "active"
+
+
+def test_append_to_blocked_legacy_record_preserves_status_and_refreshes_time(tmp_path: Path) -> None:
+    path = tmp_path / "legacy.json"
+    legacy = {"route": "Standard", "phase": "verify", "status": "blocked", "last_update": "2026-01-01"}
+    path.write_text(json.dumps(legacy), encoding="utf-8")
+    assert manage_state.main(["update", str(path), "--append-evidence", "missing-device.md"]) == 0
+    updated = read_json(path)
+    timestamp = updated.pop("last_update")
+    assert timestamp != legacy.pop("last_update")
+    assert updated == {**legacy, "evidence": ["missing-device.md"]}
+
+
+@pytest.mark.parametrize("changes", [
+    ["--append-evidence", "new", "--set", "evidence=[]"],
+    ["--set", "evidence=[]", "--append-evidence", "new"],
+    ["--set", "evidence=first", "--set", "evidence=second"],
+    ["--append-evidence", "valid", "--append-evidence", "  "],
+    ["--append-evidence", "valid", "--set", "status=UNKNOWN"],
+])
+def test_invalid_evidence_update_preserves_entire_record(tmp_path: Path, changes: list[str]) -> None:
+    path = ready_state(tmp_path)
+    original = path.read_bytes()
+    assert manage_state.main(["update", str(path), "--set", "phase=verify", *changes]) == 2
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("first,second", [
+    ("status=UNKNOWN", "status=active"),
+    ("status=active", "status=blocked"),
+    ("phase=oops", "phase=verify"),
+])
+def test_repeated_replacement_cannot_mask_an_invalid_or_conflicting_change(
+    tmp_path: Path, first: str, second: str,
+) -> None:
+    path = ready_state(tmp_path)
+    assert manage_state.main(["update", str(path), "--set", "status=blocked"]) == 0
+    original = path.read_bytes()
+    assert manage_state.main([
+        "update", str(path), "--set", first, "--append-evidence", "review.md", "--set", second,
+    ]) == 2
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("corruption", ["invalid_bytes", "invalid_escape"])
+def test_damaged_evidence_fails_before_opening_a_recovery_file(tmp_path: Path, corruption: str) -> None:
+    path = ready_state(tmp_path)
+    if corruption == "invalid_bytes":
+        path.write_bytes(b"\xff")
+    else:
+        state = read_json(path)
+        state["evidence"] = ["bad\ud800"]
+        path.write_text(json.dumps(state), encoding="utf-8")
+    original = path.read_bytes()
+    with pytest.raises(SystemExit) as error:
+        manage_state.main(["update", str(path), "--append-evidence", "review.md"])
+    assert error.value.code == 1
+    assert path.read_bytes() == original
+    assert not list(path.parent.glob("*.tmp"))
+
+
+@pytest.mark.parametrize("changes", [
+    ["update", "--set", "last_update=bad\udcff", "--append-evidence", "review.md"],
+    ["complete", "--summary", "bad\udcff"],
+    ["clear", "--summary", "bad\udcff"],
+])
+def test_invalid_cli_text_cannot_be_overwritten_or_reach_the_writer(
+    tmp_path: Path, changes: list[str],
+) -> None:
+    path = ready_state(tmp_path)
+    original = path.read_bytes()
+    assert manage_state.main([changes[0], str(path), *changes[1:]]) == 2
+    assert path.read_bytes() == original
+    assert not list(path.parent.glob("*.tmp"))
+
+
+def test_explicit_evidence_replacement_still_replaces(tmp_path: Path) -> None:
+    path = ready_state(tmp_path)
+    assert manage_state.main(["update", str(path), "--set", 'evidence=["a;b","c"]']) == 0
+    assert read_json(path)["evidence"] == ["a;b", "c"]
+
+
+@pytest.mark.parametrize("field", ["evidence", "status"])
+def test_duplicate_json_keys_rejected_before_unrelated_edit(tmp_path: Path, field: str) -> None:
+    path = ready_state(tmp_path)
+    original = path.read_text(encoding="utf-8")
+    extra = '["first"]' if field == "evidence" else '"completed"'
+    path.write_text(f'{{"{field}":{extra},' + original[1:], encoding="utf-8")
+    before = path.read_bytes()
+    with pytest.raises(SystemExit) as excinfo:
+        manage_state.main(["update", str(path), "--set", "phase=verify"])
+    assert excinfo.value.code == 1
+    assert path.read_bytes() == before
+
+
+def test_update_requires_a_change(tmp_path: Path) -> None:
+    path = ready_state(tmp_path)
+    original = path.read_bytes()
+    assert manage_state.main(["update", str(path)]) == 2
+    assert path.read_bytes() == original
+
+
 @pytest.mark.parametrize("command", ["complete", "clear"])
 def test_completion_preserves_record_and_rejects_overwrite(tmp_path: Path, command: str) -> None:
     path = ready_state(tmp_path)
@@ -207,6 +323,7 @@ def test_completion_preserves_record_and_rejects_overwrite(tmp_path: Path, comma
     original = path.read_bytes()
     assert manage_state.main(["init", str(path), "--route", "Fast"]) == 2
     assert manage_state.main(["update", str(path), "--set", "status=active"]) == 2
+    assert manage_state.main(["update", str(path), "--append-evidence", "late-review.md"]) == 2
     assert manage_state.main(["complete", str(path), "--summary", "Again"]) == 2
     assert path.read_bytes() == original
 
