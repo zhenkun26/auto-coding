@@ -30,9 +30,17 @@ python scripts/manage_state.py read <state-path>
 python scripts/manage_state.py update <state-path> \
   --set 'completed=["Entrypoint and behavior verified"]' \
   --set 'remaining=[]' --set 'blockers=[]' \
-  --set 'evidence=["Retained result path, command, content identity and environment"]'
+  --append-evidence 'checks.md#result' --append-evidence 'review.md#findings'
 python scripts/manage_state.py complete <state-path> --summary 'Agreed outcome verified'
 ```
+
+Repeat `--append-evidence` to retain earlier observations and add literal
+references in order, including duplicates. Keep the command, content identity,
+environment, original results and review judgments in the referenced records.
+Use `--set` once per field. `--set evidence=...` replaces the whole list and
+cannot be combined with append. Repeated keys and invalid Unicode are
+rejected before a write.
+For a review received after completion, return its reference in the handoff.
 
 The helper preserves completed records and refuses initialization over an existing
 file. Choose a distinct task path for a new task; do not erase the old record.

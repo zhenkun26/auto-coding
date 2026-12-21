@@ -7,7 +7,7 @@ standard library only. Recorded evidence is not independently verified here.
 
 Usage:
     manage_state.py init <path> --route <Fast|Standard|High-risk>
-    manage_state.py update <path> --set key=value [--set key=value ...]
+    manage_state.py update <path> [--set key=value]... [--append-evidence reference]...
     manage_state.py read <path>
     manage_state.py complete <path> --summary <verified-outcome>
     manage_state.py clear <path> --summary <verified-outcome>  # deprecated alias
@@ -23,6 +23,7 @@ import tempfile
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import cast
 
 SCHEMA_FIELDS = {
     "route",
@@ -54,6 +55,15 @@ ENUM_FIELDS = {
 }
 
 
+def valid_utf8(text: str) -> bool:
+    """JSON can decode an unpaired surrogate that the UTF-8 writer cannot store."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def validate_state(state: dict[str, object]) -> str | None:
     """Validate field types, including legacy records without delivery fields."""
     for key, value in state.items():
@@ -62,11 +72,15 @@ def validate_state(state: dict[str, object]) -> str | None:
         if key in LIST_FIELDS:
             if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
                 return f"{key} must be an array of nonempty strings"
+            if not all(valid_utf8(item) for item in value):
+                return f"{key} contains invalid Unicode"
         elif key in INT_FIELDS:
             if type(value) is not int or value < 0:
                 return f"{key} must be a nonnegative integer"
         elif not isinstance(value, str):
             return f"{key} must be a string"
+        elif not valid_utf8(value):
+            return f"{key} contains invalid Unicode"
         elif key in ENUM_FIELDS and value not in ENUM_FIELDS[key]:
             return f"invalid {key}: {value!r}"
     if state and any(key not in state for key in ("route", "phase", "last_update")):
@@ -79,16 +93,24 @@ def iso_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """Reject duplicate keys before a later value can hide evidence or completion."""
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return fields
+
+
 def read_state(path: Path) -> dict[str, object]:
     """Return the state dict, or {} when the file is absent or empty."""
     if not path.exists():
         return {}
-    text = path.read_text(encoding="utf-8").strip()
-    if not text:
-        return {}
     try:
-        state = json.loads(text)
-    except json.JSONDecodeError as exc:
+        text = path.read_text(encoding="utf-8").strip()
+        if not text:
+            return {}
+        state = json.loads(text, object_pairs_hook=unique_fields)
+    except ValueError as exc:
         print(f"error: corrupt state file {path}: {exc}", file=sys.stderr)
         raise SystemExit(1)
     if not isinstance(state, dict):
@@ -184,7 +206,10 @@ def cmd_init(args: argparse.Namespace) -> int:
 
 
 def cmd_update(args: argparse.Namespace) -> int:
-    """Merge --set key=value pairs into the state file."""
+    """Apply field replacements and literal evidence additions in one write."""
+    if not args.set and not args.append_evidence:
+        print("error: update requires --set or --append-evidence", file=sys.stderr)
+        return 2
     path = Path(args.path)
     state = read_state(path)
     if not state:
@@ -193,6 +218,7 @@ def cmd_update(args: argparse.Namespace) -> int:
     if state.get("status") == "completed":
         print("error: completed records are retained; start a new task path", file=sys.stderr)
         return 2
+    changed: list[str] = []
     for pair in args.set:
         if "=" not in pair:
             print(f"error: --set expects key=value, got {pair!r}", file=sys.stderr)
@@ -204,14 +230,26 @@ def cmd_update(args: argparse.Namespace) -> int:
         if key == "completion_summary" or (key == "status" and value == "completed"):
             print("error: use complete --summary to finish a task", file=sys.stderr)
             return 2
+        if key in changed:
+            print(f"error: --set may replace {key} only once per update", file=sys.stderr)
+            return 2
+        if key == "evidence" and args.append_evidence:
+            print("error: use --set evidence once or repeat --append-evidence", file=sys.stderr)
+            return 2
         state[key] = coerce(key, value)
+        changed.append(key)
+    if args.append_evidence:
+        # read_state validated existing entries. Legacy records may omit the list.
+        evidence = cast(list[str], state.setdefault("evidence", []))
+        evidence.extend(args.append_evidence)
+        changed.append("evidence")
     state["last_update"] = iso_now()
     problem = validate_state(state)
     if problem:
         print(f"error: {problem}", file=sys.stderr)
         return 2
     write_state(path, state)
-    print(f"updated {path}: {', '.join(pair.split('=', 1)[0] for pair in args.set)}")
+    print(f"updated {path}: {', '.join(changed)}")
     return 0
 
 
@@ -275,7 +313,14 @@ def main(argv: list[str] | None = None) -> int:
 
     p_update = sub.add_parser("update", help="merge fields into the state file")
     p_update.add_argument("path")
-    p_update.add_argument("--set", action="append", required=True, metavar="key=value")
+    p_update.add_argument(
+        "--set", action="append", default=[], metavar="key=value",
+        help="replace a field, including the entire list for evidence",
+    )
+    p_update.add_argument(
+        "--append-evidence", action="append", default=[], metavar="reference",
+        help="append one literal reference per flag, preserving existing evidence",
+    )
     p_update.set_defaults(func=cmd_update)
 
     p_read = sub.add_parser("read", help="print the state and resume hint")
