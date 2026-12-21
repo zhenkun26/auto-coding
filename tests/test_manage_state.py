@@ -269,6 +269,21 @@ def test_damaged_evidence_fails_before_opening_a_recovery_file(tmp_path: Path, c
     assert not list(path.parent.glob("*.tmp"))
 
 
+@pytest.mark.parametrize("changes", [
+    ["update", "--set", "last_update=bad\udcff", "--append-evidence", "review.md"],
+    ["complete", "--summary", "bad\udcff"],
+    ["clear", "--summary", "bad\udcff"],
+])
+def test_invalid_cli_text_cannot_be_overwritten_or_reach_the_writer(
+    tmp_path: Path, changes: list[str],
+) -> None:
+    path = ready_state(tmp_path)
+    original = path.read_bytes()
+    assert manage_state.main([changes[0], str(path), *changes[1:]]) == 2
+    assert path.read_bytes() == original
+    assert not list(path.parent.glob("*.tmp"))
+
+
 def test_explicit_evidence_replacement_still_replaces(tmp_path: Path) -> None:
     path = ready_state(tmp_path)
     assert manage_state.main(["update", str(path), "--set", 'evidence=["a;b","c"]']) == 0

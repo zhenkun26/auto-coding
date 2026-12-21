@@ -243,11 +243,12 @@ def cmd_update(args: argparse.Namespace) -> int:
         evidence = cast(list[str], state.setdefault("evidence", []))
         evidence.extend(args.append_evidence)
         changed.append("evidence")
-    state["last_update"] = iso_now()
+    # Validate the supplied fields before replacing the caller's timestamp.
     problem = validate_state(state)
     if problem:
         print(f"error: {problem}", file=sys.stderr)
         return 2
+    state["last_update"] = iso_now()
     write_state(path, state)
     print(f"updated {path}: {', '.join(changed)}")
     return 0
@@ -284,6 +285,9 @@ def cmd_complete(args: argparse.Namespace) -> int:
         return 2
     if not args.summary or not args.summary.strip():
         print("error: completion requires --summary; clear no longer erases state", file=sys.stderr)
+        return 2
+    if not valid_utf8(args.summary):
+        print("error: completion summary contains invalid Unicode", file=sys.stderr)
         return 2
     if any(state.get(key) != [] for key in ("remaining", "blockers")) or state.get("status") == "blocked":
         print("error: completion requires explicit empty remaining and blockers lists, and an unblocked status", file=sys.stderr)
